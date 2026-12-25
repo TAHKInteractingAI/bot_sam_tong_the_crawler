@@ -61,7 +61,12 @@ def overwrite_overall_column_a(lines: List[str], spreadsheet_id: Optional[str] =
         print("⚠️ Không có dữ liệu hợp lệ -> Bỏ qua clear & ghi Sheet.")
         return
 
-    sheet_id = (spreadsheet_id or SPREADSHEET_ID).strip()
+    sheet_id = (spreadsheet_id or SPREADSHEET_ID or "").strip()
+    if not sheet_id:
+        raise ValueError(
+            "Không tìm thấy SPREADSHEET_ID. Vui lòng cấu hình secret hoặc biến môi trường."
+        )
+
     client = get_gspread_client()
     spreadsheet = client.open_by_key(sheet_id)
     print(f"✅ Đã mở bảng tính: {spreadsheet.title} (ID: {sheet_id})")

@@ -1,4 +1,6 @@
 import os
+import re
+import html
 import json
 import zlib
 import base64
@@ -174,6 +176,12 @@ def open_chat(driver, chat_name: str) -> bool:
     dismiss_teams_popups(driver)
     clean_chat_name = chat_name.lower().strip()
 
+    # Reset bộ nhớ tạm trước khi mở nhóm để không lẫn tin của nhóm mặc định lúc mới login
+    try:
+        driver.execute_script("window.__teamsCapturedMsgs = [];")
+    except Exception:
+        pass
+
     # 1. Tìm trực tiếp trong danh sách cuộc trò chuyện bên trái
     try:
         time.sleep(3)
@@ -189,7 +197,7 @@ def open_chat(driver, chat_name: str) -> bool:
     except Exception as e:
         print(f"ℹ️ Quét danh sách ngoài ({e}). Chuyển sang tìm qua Filter...")
 
-    # 2. Tìm qua thanh Filter (hỗ trợ chuẩn chữ tiếng Việt có dấu)
+    # 2. Tìm qua thanh Filter
     try:
         try:
             filter_icon = driver.find_element(
@@ -223,10 +231,16 @@ def open_chat(driver, chat_name: str) -> bool:
 
         matched = _find_matching_chat_element(driver, clean_chat_name)
         if not matched:
-            # Nếu vẫn chưa thấy ở Filter, thử lấy thẻ span có chứa text
-            spans = driver.find_elements(By.XPATH, f"//span[contains(., '{chat_name}')]")
-            if spans:
-                _activate_chat_item(driver, spans[0])
+            target_span = None
+            for sp in driver.find_elements(By.TAG_NAME, "span"):
+                try:
+                    if clean_chat_name in (sp.text or "").lower():
+                        target_span = sp
+                        break
+                except Exception:
+                    continue
+            if target_span:
+                _activate_chat_item(driver, target_span)
             else:
                 raise RuntimeError(f"Không tìm thấy nhóm chứa '{chat_name}' sau khi lọc.")
         else:
@@ -244,11 +258,16 @@ def open_chat(driver, chat_name: str) -> bool:
         return False
 
 
+def _plain_signature(raw_html: str) -> str:
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", raw_html or ""))
+    return re.sub(r"\s+", " ", txt).strip()[:120].lower()
+
+
 def crawl_messages(driver) -> list[dict]:
     """
-    Cuộn nhẹ khung chat để tải đủ tin nhắn hôm qua, sau đó gom tin từ:
-    1. API fetch hook (window.__teamsCapturedMsgs) -> timestamp UTC chính xác.
-    2. DOM fallback (nếu Teams load từ IndexedDB cache).
+    Cuộn nhẹ khung chat để tải đủ tin nhắn hôm qua, sau đó GỘP cả:
+    1. API fetch/XHR hook (window.__teamsCapturedMsgs) -> timestamp UTC chính xác.
+    2. DOM fallback (có theo dõi thanh chia ngày 'Hôm qua'/'Yesterday') -> không sót tin từ cache.
     """
     time.sleep(4)
     try:
@@ -267,44 +286,75 @@ def crawl_messages(driver) -> list[dict]:
 
     display_screenshot(driver, "after_scroll_chat.png")
 
-    # 1. Lấy từ fetch hook
-    api_msgs = driver.execute_script("return window.__teamsCapturedMsgs || [];") or []
     results = []
-    seen = set()
+    seen_ids = set()
+    seen_sigs = set()
+
+    # 1. Lấy từ API hook
+    api_msgs = driver.execute_script("return window.__teamsCapturedMsgs || [];") or []
     for m in api_msgs:
         msg_type = (m.get("messagetype") or "").lower()
         if not ("text" in msg_type or "richtext" in msg_type):
             continue
         ts = m.get("originalarrivaltime") or m.get("composetime") or ""
         content = m.get("content") or ""
-        mid = m.get("id") or f"{ts}_{content[:30]}"
-        if ts and content and mid not in seen:
-            seen.add(mid)
+        mid = m.get("id") or f"{ts}_{content[:40]}"
+        sig = _plain_signature(content)
+        if ts and content and mid not in seen_ids:
+            seen_ids.add(mid)
+            if sig:
+                seen_sigs.add(sig)
             results.append({"id": mid, "timestamp_iso": ts, "content": content})
 
-    if results:
-        print(f"📥 Bắt được {len(results)} tin nhắn từ API nội bộ Teams.")
-        return results
-
-    # 2. Đọc dự phòng trực tiếp từ DOM nếu Teams phục vụ từ IndexedDB cache
-    print("ℹ️ API hook không có dữ liệu (cache cục bộ), chuyển sang đọc trực tiếp từ DOM...")
+    # 2. Đọc bổ sung từ DOM (nhớ thanh chia ngày gần nhất phía trên)
     dom_msgs = driver.execute_script("""
         const items = [];
-        const nodes = document.querySelectorAll('[data-tid="chat-pane-message"], [data-tid="message-body"]');
-        nodes.forEach(node => {
-            const box = node.closest('[data-tid="chat-pane-item"]') || node.parentElement?.parentElement;
+        let currentDividerDate = '';
+        const visitedNodes = new Set();
+        const viewport = document.querySelector('[data-tid="message-pane-list-viewport"], [role="main"]') || document.body;
+        const blocks = viewport.querySelectorAll(
+            '[data-tid="chat-pane-item"], [data-tid="chat-pane-message"], [data-tid="message-body"], [role="separator"], [data-tid*="divider"]'
+        );
+        blocks.forEach(el => {
+            const txt = (el.innerText || '').trim();
+            if (/^(Hôm qua|Yesterday|Hôm nay|Today)$/i.test(txt)) {
+                currentDividerDate = txt;
+                return;
+            }
+            const msgNode = el.matches('[data-tid="chat-pane-message"], [data-tid="message-body"]')
+                ? el
+                : el.querySelector('[data-tid="chat-pane-message"], [data-tid="message-body"]');
+            if (!msgNode || visitedNodes.has(msgNode)) return;
+            visitedNodes.add(msgNode);
+
+            const box = msgNode.closest('[data-tid="chat-pane-item"]') || el;
             const timeEl = box ? box.querySelector('time[datetime]') : null;
             const dt = timeEl ? timeEl.getAttribute('datetime') : '';
-            const headerTxt = box ? (box.innerText || '') : '';
-            const html = node.innerHTML || node.innerText || '';
+            const rawHeader = box ? (box.innerText || '') : '';
+            const headerTxt = /Hôm qua|Yesterday|Hôm nay|Today/i.test(rawHeader)
+                ? rawHeader
+                : (currentDividerDate + ' ' + rawHeader).trim();
+            const html = msgNode.innerHTML || msgNode.innerText || '';
             if (html) {
                 items.push({ timestamp_iso: dt, header_text: headerTxt, content: html });
             }
         });
         return items;
     """) or []
-    print(f"📥 Đọc được {len(dom_msgs)} tin nhắn từ DOM.")
-    return dom_msgs
+
+    added_from_dom = 0
+    for dm in dom_msgs:
+        sig = _plain_signature(dm.get("content", ""))
+        if sig and sig not in seen_sigs:
+            seen_sigs.add(sig)
+            results.append(dm)
+            added_from_dom += 1
+
+    print(
+        f"📥 Thu thập được {len(results)} tin nhắn "
+        f"(API: {len(results) - added_from_dom}, DOM bổ sung: {added_from_dom})."
+    )
+    return results
 
 
 def _load_session_data():

@@ -209,22 +209,41 @@ def get_driver():
                 Object.defineProperty(navigator, 'credentials', { get: () => undefined });
                 window.PublicKeyCredential = undefined;
 
-                // Bắt ngầm JSON tin nhắn từ API nội bộ của Teams Web
+                // Bắt ngầm JSON tin nhắn từ cả fetch và XMLHttpRequest của Teams Web
                 window.__teamsCapturedMsgs = [];
+                const _pushMsgs = (data) => {
+                    if (data && Array.isArray(data.messages)) {
+                        window.__teamsCapturedMsgs.push(...data.messages);
+                    }
+                };
+
                 const _origFetch = window.fetch;
                 window.fetch = async function(...args) {
                     const resp = await _origFetch.apply(this, args);
                     try {
                         const url = (typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '').toLowerCase();
                         if (url.includes('conversations') && url.includes('messages')) {
-                            resp.clone().json().then(data => {
-                                if (data && Array.isArray(data.messages)) {
-                                    window.__teamsCapturedMsgs.push(...data.messages);
-                                }
-                            }).catch(() => {});
+                            resp.clone().json().then(_pushMsgs).catch(() => {});
                         }
                     } catch (e) {}
                     return resp;
+                };
+
+                const _origOpen = XMLHttpRequest.prototype.open;
+                const _origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+                    this.__reqUrl = (url || '').toString().toLowerCase();
+                    return _origOpen.call(this, method, url, ...rest);
+                };
+                XMLHttpRequest.prototype.send = function(...args) {
+                    this.addEventListener('load', function() {
+                        try {
+                            if (this.__reqUrl && this.__reqUrl.includes('conversations') && this.__reqUrl.includes('messages')) {
+                                _pushMsgs(JSON.parse(this.responseText));
+                            }
+                        } catch (e) {}
+                    });
+                    return _origSend.apply(this, args);
                 };
                 """
             },
