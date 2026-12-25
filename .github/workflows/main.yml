@@ -1,0 +1,57 @@
+name: SAM Bot - Crawl Tong The Report
+
+on:
+  schedule:
+    # 01:15 UTC = 08:15 sáng giờ Việt Nam (UTC+7) mỗi ngày
+    - cron: "15 1 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Chạy thử (Dry-run - chỉ lọc tin, không ghi đè Google Sheet)"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  crawl-tong-the:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Google Chrome
+        uses: browser-actions/setup-chrome@latest
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Bot Crawl
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          TEAMS_SESSION: ${{ secrets.TEAMS_SESSION }}
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          TEAMS_CHAT: ${{ secrets.TEAMS_CHAT }}
+          HEADLESS: "true"
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python main.py --dry-run
+          else
+            python main.py
+          fi
+
+      - name: Upload Screenshots Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: teams-screenshots
+          path: |
+            *.png
+          if-no-files-found: ignore

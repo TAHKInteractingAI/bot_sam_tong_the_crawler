@@ -1,0 +1,10 @@
+GOOGLE_CREDENTIALS.json
+service_account.json
+credentials.json
+gcp-credentials.json
+teams_session.txt
+.env
+*.png
+bot.log
+__pycache__/
+.venv/
