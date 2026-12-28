@@ -8,8 +8,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.config import get_hcm_now, TEAMS_CHAT, SPREADSHEET_ID, REPORT_SHEET_NAME
 from src.teams import login, open_chat, crawl_messages
-from src.composer import pick_yesterday_tong_the
-from src.sheets import overwrite_overall_column_a
+from src.composer import pick_yesterday_messages
+from src.sheets import upsert_yesterday_messages
 
 
 def run_crawl_tong_the(dry_run: bool = False):
@@ -29,12 +29,12 @@ def run_crawl_tong_the(dry_run: bool = False):
 
     now_hcm = get_hcm_now()
     print("=" * 70)
-    print("🚀 BẮT ĐẦU CHẠY BOT SAM CRAWL 'TỔNG THỂ' -> GOOGLE SHEET")
+    print("🚀 BẮT ĐẦU CHẠY BOT SAM CRAWL TIN NHẮN NHÓM TỔNG THỂ -> GOOGLE SHEET")
     print(f" - Giờ Việt Nam (HCM) : {now_hcm.strftime('%Y-%m-%d %H:%M:%S %Z%z')}")
     print(f" - Nhóm Teams nguồn   : {TEAMS_CHAT}")
     print(f" - Spreadsheet đích   : {SPREADSHEET_ID}")
     print(f" - Tab đích           : {REPORT_SHEET_NAME}")
-    print(f" - Chế độ             : {'DRY-RUN (chỉ kiểm tra)' if dry_run else 'CLEAR & GHI ĐÈ THẬT'}")
+    print(f" - Chế độ             : {'DRY-RUN (chỉ kiểm tra)' if dry_run else 'GHI NỐI TIẾP (MỚI NHẤT Ở TRÊN)'}")
     print("=" * 70)
 
     print("\n[Bước 1/3] Đang đăng nhập MS Teams tài khoản bot SAM...")
@@ -71,19 +71,20 @@ def run_crawl_tong_the(dry_run: bool = False):
         except Exception:
             pass
 
-    print("\n[Bước 3/3] Đang lọc đúng tin 'Tổng thể' ngày hôm qua & cập nhật Sheet...")
-    lines, msg_time_vn = pick_yesterday_tong_the(raw_messages)
+    print("\n[Bước 3/3] Đang lọc tin nhắn ngày hôm qua & cập nhật Sheet...")
+    records, target_date_str = pick_yesterday_messages(raw_messages)
 
-    if not lines:
-        print("⚠️ Hôm qua KHÔNG có tin nhắn 'Tổng thể' hợp lệ -> Giữ nguyên cột A cũ (không clear).")
+    if not records:
+        print(f"ℹ️ Ngày hôm qua ({target_date_str}) không có tin nhắn nào -> Giữ nguyên Sheet.")
         return
 
-    print(f"\n📦 Tìm thấy tin Tổng thể (gửi lúc {msg_time_vn.strftime('%d/%m/%Y %H:%M:%S')} giờ VN):")
-    for idx, line in enumerate(lines, start=1):
-        print(f"  A{idx}: {line}")
+    print(f"\n📦 Tìm thấy {len(records)} tin nhắn ngày {target_date_str}:")
+    for idx, rec in enumerate(records, start=1):
+        preview = rec["content"].replace("\n", " | ")[:120]
+        print(f"  {idx}. [{rec['date_str']} {rec['time_str']}] {rec['sender']}: {preview}")
 
     if dry_run:
-        print("\n✅ [DRY-RUN] Đã lọc thành công, bỏ qua bước clear & ghi Google Sheet.")
+        print("\n✅ [DRY-RUN] Đã lọc thành công, bỏ qua bước ghi Google Sheet.")
         return
 
-    overwrite_overall_column_a(lines)
+    upsert_yesterday_messages(records, target_date_str)

@@ -33,9 +33,9 @@ def get_hcm_yesterday_range() -> tuple[datetime.datetime, datetime.datetime]:
 TEAMS_CHAT = os.getenv("TEAMS_CHAT", "")
 
 SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "")
-REPORT_SHEET_NAME = os.getenv("REPORT_SHEET_NAME", "tổng thể")
+# Mặc định ghi qua sheet mới để không xung đột với tab 'tổng thể' của bot 10h10
+REPORT_SHEET_NAME = os.getenv("REPORT_SHEET_NAME", "crawl tổng thể")
 
-# Quyền đọc + ghi để bot tự động clear cột A và ghi đè tin mới
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
 ]

@@ -6,6 +6,7 @@ import shutil
 import platform
 import subprocess
 import re
+from typing import Optional
 from selenium import webdriver
 
 try:
@@ -151,7 +152,16 @@ def detect_browser():
     return None, None
 
 
-def get_driver():
+def _get_binary_major_version(exe_path: str) -> Optional[int]:
+    try:
+        out = subprocess.check_output([exe_path, "--version"], stderr=subprocess.DEVNULL).decode("utf-8")
+        match = re.search(r"(\d+)\.", out)
+        return int(match.group(1)) if match else None
+    except Exception:
+        return None
+
+
+def _build_chrome_options(browser_path: Optional[str] = None):
     options = uc.ChromeOptions()
     headless_env = os.getenv("HEADLESS", "true").strip().lower()
     if headless_env not in ("false", "0", "no"):
@@ -181,22 +191,56 @@ def get_driver():
     if proxy_url:
         options.add_argument(f"--proxy-server={proxy_url}")
 
+    if browser_path and os.path.exists(browser_path):
+        options.binary_location = browser_path
+
+    return options
+
+
+def get_driver():
     browser_path, browser_version = detect_browser()
+    options = _build_chrome_options(browser_path)
     driver_kwargs = {"options": options}
+
+    if browser_path and os.path.exists(browser_path):
+        driver_kwargs["browser_executable_path"] = browser_path
+    if browser_version:
+        driver_kwargs["version_main"] = browser_version
+
     local_driver = os.path.join(
         os.environ.get("APPDATA", ""), "undetected_chromedriver", "undetected_chromedriver.exe"
     )
-
     if os.name == "nt" and os.path.exists(local_driver):
-        driver_kwargs["driver_executable_path"] = local_driver
-    else:
-        if browser_path and os.path.exists(browser_path):
-            driver_kwargs["browser_executable_path"] = browser_path
-            options.binary_location = browser_path
-        if browser_version:
-            driver_kwargs["version_main"] = browser_version
+        cached_ver = _get_binary_major_version(local_driver)
+        if browser_version is None or cached_ver == browser_version:
+            driver_kwargs["driver_executable_path"] = local_driver
+        else:
+            print(
+                f"⚠️ ChromeDriver cache ({cached_ver}) lệch với Chrome ({browser_version}), "
+                "đang tải bản mới..."
+            )
+            try:
+                os.remove(local_driver)
+            except Exception:
+                pass
 
-    driver = uc.Chrome(**driver_kwargs)
+    try:
+        driver = uc.Chrome(**driver_kwargs)
+    except Exception as first_err:
+        print(f"⚠️ Khởi tạo uc mặc định lỗi ({first_err}), thử tải bằng webdriver-manager...")
+        from webdriver_manager.chrome import ChromeDriverManager
+
+        wdm_path = ChromeDriverManager().install()
+        retry_kwargs = {
+            "options": _build_chrome_options(browser_path),
+            "driver_executable_path": wdm_path,
+        }
+        if browser_path and os.path.exists(browser_path):
+            retry_kwargs["browser_executable_path"] = browser_path
+        if browser_version:
+            retry_kwargs["version_main"] = browser_version
+        driver = uc.Chrome(**retry_kwargs)
+
     try:
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
